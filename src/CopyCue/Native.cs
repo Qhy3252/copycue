@@ -9,6 +9,7 @@ internal static class Native
     internal const int ClipboardUpdate = 0x031D;
     internal const int RawInputMessage = 0x00FF;
     internal const uint NoActivatePosition = 0x0010;
+    internal const uint MoveWithoutActivation = 0x0015;
     internal const int WindowExStyle = -20;
     internal const int PassiveOverlay = 0x08000000 | 0x00000080 | 0x00000020;
     internal static readonly IntPtr Topmost = new(-1);
@@ -61,6 +62,9 @@ internal static class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct Point { internal int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct MonitorInfo
     {
         internal int Size;
@@ -107,6 +111,13 @@ internal static class Native
 
     [DllImport("user32.dll")]
     internal static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern IntPtr MonitorFromPoint(Point point, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetCursorPos(out Point point);
 
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]

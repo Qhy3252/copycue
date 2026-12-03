@@ -27,11 +27,12 @@ Copy-Item -LiteralPath (Join-Path $publish 'CopyCue.exe') -Destination $binary
 foreach ($name in @('LICENSE', 'README.md', 'README.zh-CN.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $binary
 }
-$preview = Join-Path $PSScriptRoot 'docs/copycue-preview.png'
 foreach ($folder in @($binary, $source)) {
     $docs = Join-Path $folder 'docs'
     $null = New-Item -ItemType Directory -Path $docs -Force
-    Copy-Item -LiteralPath $preview -Destination $docs
+    foreach ($name in @('copycue-preview.png', 'copycue-panel.png')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "docs/$name") -Destination $docs
+    }
 }
 
 $assets = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'src/CopyCue/obj/project.assets.json') -Raw | ConvertFrom-Json

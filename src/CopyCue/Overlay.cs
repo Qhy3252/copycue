@@ -21,6 +21,13 @@ internal readonly record struct OverlayPosition(int X, int Y, int Width, int Hei
         int inset = (int)Math.Round(14 * scale);
         bool right = corner is Corner.BottomRight or Corner.TopRight;
         bool bottom = corner is Corner.BottomRight or Corner.BottomLeft;
+        if (corner is Corner.Center or Corner.UpperCenter or Corner.LowerCenter)
+        {
+            double row = corner switch { Corner.UpperCenter => 0.25, Corner.LowerCenter => 0.75, _ => 0.5 };
+            int x = area.Left + (area.Width - pixelWidth) / 2;
+            int y = area.Top + (int)Math.Round(area.Height * row - pixelHeight / 2.0);
+            return new OverlayPosition(Math.Max(x, area.Left), Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - pixelHeight)), pixelWidth, pixelHeight);
+        }
         return new OverlayPosition(
             right ? Math.Max(area.Left, area.Right - pixelWidth - inset) : area.Left + inset,
             bottom ? Math.Max(area.Top, area.Bottom - pixelHeight - inset) : area.Top + inset,
@@ -28,24 +35,33 @@ internal readonly record struct OverlayPosition(int X, int Y, int Width, int Hei
     }
 }
 
+internal readonly record struct NoticeDimensions(double Width, double Height, double Icon, double Title, double Subtitle)
+{
+    internal static NoticeDimensions For(NoticeSize size) => size switch
+    {
+        NoticeSize.Compact => new(232, 62, 38, 14, 12),
+        NoticeSize.Large => new(288, 88, 64, 17, 13),
+        _ => new(258, 74, 50, 15, 12)
+    };
+}
+
 internal sealed class Overlay : Window
 {
-    private const double CardWidth = 212;
-    private const double CardHeight = 58;
-    private const double Travel = 16;
+    private const double Travel = 12;
     private readonly Border _card;
     private readonly Border _iconBackground;
     private readonly Path _check;
+    private readonly Viewbox _glyph;
     private readonly TextBlock _title;
     private readonly TextBlock _subtitle;
     private readonly TranslateTransform _translation = new();
     private readonly DispatcherTimer _hide = new(DispatcherPriority.Normal);
+    private NoticeKind? _currentKind;
+    private (Corner Corner, NoticeSize Size) _layout;
 
     internal Overlay()
     {
         Title = "CopyCue · 复制回执";
-        Width = CardWidth + Travel * 2;
-        Height = CardHeight;
         WindowStyle = WindowStyle.None;
         ResizeMode = ResizeMode.NoResize;
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -64,7 +80,8 @@ internal sealed class Overlay : Window
             StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
         };
-        _iconBackground = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Child = _check };
+        _glyph = new Viewbox { Child = _check, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        _iconBackground = new Border { Child = _glyph };
         _title = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold };
         _subtitle = new TextBlock { FontSize = 12, Margin = new Thickness(0, 2, 0, 0) };
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
@@ -75,9 +92,8 @@ internal sealed class Overlay : Window
         row.Children.Add(labels);
         _card = new Border
         {
-            Width = CardWidth, Height = CardHeight,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            CornerRadius = new CornerRadius(12), Padding = new Thickness(11, 0, 11, 0), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16), Padding = new Thickness(12, 0, 12, 0), BorderThickness = new Thickness(1),
             RenderTransform = _translation, Child = row
         };
         Content = new Grid { Children = { _card } };
@@ -91,10 +107,30 @@ internal sealed class Overlay : Window
 
     internal void Present(ClipboardNotice notice, Preferences preferences, bool replay = false)
     {
-        bool refresh = IsVisible && !replay;
+        var layout = (preferences.Corner, preferences.Size);
+        bool refresh = IsVisible && !replay && _currentKind == notice.Kind && _layout == layout;
+        _currentKind = notice.Kind;
+        _layout = layout;
         _hide.Stop();
-        string chinese = notice.Kind == NoticeKind.Copied ? "复制成功" : "剪贴板已更新";
-        string english = notice.Kind == NoticeKind.Copied ? "Copied to clipboard" : "Clipboard updated";
+        (string chinese, string english) = notice.Kind switch
+        {
+            NoticeKind.ClipboardUpdated => ("剪贴板已更新", "Clipboard updated"),
+            NoticeKind.Started => ("复制回执已启动", "CopyCue is running"),
+            NoticeKind.Paused => ("复制回执已暂停", "CopyCue is paused"),
+            _ => ("复制成功", "Copied to clipboard")
+        };
+        _check.Data = Geometry.Parse(notice.Kind == NoticeKind.Paused ? "M 4,3 L 4,11 M 10,3 L 10,11" : "M 2,7 L 6,11 L 14,3");
+        var dimensions = NoticeDimensions.For(preferences.Size);
+        _card.Width = dimensions.Width;
+        _card.Height = dimensions.Height;
+        Width = dimensions.Width + 2 * Travel;
+        Height = dimensions.Height + 2 * Travel;
+        _iconBackground.Width = _iconBackground.Height = dimensions.Icon;
+        _iconBackground.CornerRadius = new CornerRadius(dimensions.Icon / 2);
+        _glyph.Width = dimensions.Icon * 0.48;
+        _glyph.Height = dimensions.Icon * 0.42;
+        _title.FontSize = dimensions.Title;
+        _subtitle.FontSize = dimensions.Subtitle;
         bool englishTitle = preferences.Language == CopyCue.Language.English;
         _title.Text = englishTitle ? english : chinese;
         _title.Language = XmlLanguage.GetLanguage(englishTitle ? "en-US" : "zh-CN");
@@ -105,12 +141,16 @@ internal sealed class Overlay : Window
         ApplyColors();
 
         bool animate = SystemParameters.ClientAreaAnimation;
-        double distance = preferences.Corner is Corner.BottomRight or Corner.TopRight ? Travel : -Travel;
+        bool vertical = preferences.Corner is Corner.Center or Corner.UpperCenter or Corner.LowerCenter;
+        double distance = preferences.Corner is Corner.TopLeft or Corner.BottomLeft or Corner.UpperCenter ? -Travel : Travel;
+        var direction = vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty;
         double currentOpacity = refresh ? _card.Opacity : 0;
         _card.BeginAnimation(OpacityProperty, null);
         _translation.BeginAnimation(TranslateTransform.XProperty, null);
+        _translation.BeginAnimation(TranslateTransform.YProperty, null);
         _card.Opacity = animate ? currentOpacity : 1;
-        _translation.X = animate && !refresh ? distance : 0;
+        _translation.X = animate && !refresh && !vertical ? distance : 0;
+        _translation.Y = animate && !refresh && vertical ? distance : 0;
         MoveTo(notice.Window, preferences.Corner);
         if (!IsVisible)
         {
@@ -120,13 +160,13 @@ internal sealed class Overlay : Window
 
         if (animate)
         {
-            int entry = refresh ? 80 : 160;
-            int beforeExit = preferences.Duration - 190;
+            int entry = Math.Min(refresh ? 80 : 160, preferences.Duration / 4);
+            int beforeExit = preferences.Duration - Math.Min(190, preferences.Duration / 4);
             var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
             _card.BeginAnimation(OpacityProperty, Timeline(currentOpacity, 1, 0, entry, beforeExit, preferences.Duration, easeOut));
             if (!refresh)
             {
-                _translation.BeginAnimation(TranslateTransform.XProperty, Timeline(distance, 0, distance / 4, entry, beforeExit, preferences.Duration, easeOut));
+                _translation.BeginAnimation(direction, Timeline(distance, 0, distance / 4, entry, beforeExit, preferences.Duration, easeOut));
             }
         }
 
@@ -140,6 +180,7 @@ internal sealed class Overlay : Window
         Hide();
         _card.BeginAnimation(OpacityProperty, null);
         _translation.BeginAnimation(TranslateTransform.XProperty, null);
+        _translation.BeginAnimation(TranslateTransform.YProperty, null);
     }
 
     private static DoubleAnimationUsingKeyFrames Timeline(double start, double hold, double end, int enterAt, int exitAt, int endAt, IEasingFunction ease)
@@ -175,9 +216,7 @@ internal sealed class Overlay : Window
 
         double scale = Math.Max(96u, Native.GetDpiForWindow(hwnd)) / 96.0;
         OverlayPosition position = OverlayPosition.InWorkArea(info.Work, scale, corner, Width, Height);
-        int travelPixels = (int)Math.Round(Travel * scale);
-        bool right = corner is Corner.BottomRight or Corner.TopRight;
-        Native.SetWindowPos(hwnd, Native.Topmost, position.X + (right ? travelPixels : -travelPixels), position.Y,
+        Native.SetWindowPos(hwnd, Native.Topmost, position.X, position.Y,
             position.Width, position.Height, Native.NoActivatePosition);
     }
 

@@ -3,7 +3,7 @@ using System;
 namespace CopyCue;
 
 internal enum DetectionMode { Shortcut, AllWrites }
-internal enum NoticeKind { Copied, ClipboardUpdated }
+internal enum NoticeKind { Copied, ClipboardUpdated, Started, Paused }
 
 internal readonly record struct CopyGesture(int Time, uint Process, IntPtr Window);
 internal readonly record struct ClipboardWrite(uint Sequence, int Time, uint OwnerProcess, IntPtr ForegroundWindow);

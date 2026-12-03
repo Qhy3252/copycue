@@ -6,13 +6,15 @@ using Microsoft.Win32;
 namespace CopyCue;
 
 internal enum Language { Both, Chinese, English }
-internal enum Corner { BottomRight, BottomLeft, TopRight, TopLeft }
+internal enum Corner { BottomRight, BottomLeft, TopRight, TopLeft, Center, UpperCenter, LowerCenter }
+internal enum NoticeSize { Standard, Compact, Large }
 
 internal sealed record Preferences
 {
     public Language Language { get; init; } = Language.Both;
     public Corner Corner { get; init; } = Corner.BottomRight;
     public DetectionMode Mode { get; init; } = DetectionMode.Shortcut;
+    public NoticeSize Size { get; init; } = NoticeSize.Standard;
     public int Duration { get; init; } = 1200;
     public bool Paused { get; init; }
 
@@ -33,18 +35,25 @@ internal static class PreferenceStore
     {
         try
         {
-            var preferences = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(SettingsPath));
-            if (preferences is null || !Enum.IsDefined(preferences.Language) || !Enum.IsDefined(preferences.Corner) ||
-                !Enum.IsDefined(preferences.Mode) || preferences.Duration is not (800 or 1200 or 2000))
-            {
-                return new Preferences();
-            }
-            return preferences;
+            return Parse(File.ReadAllText(SettingsPath));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
             return new Preferences();
         }
+    }
+
+    internal static Preferences Parse(string json)
+    {
+        var preferences = JsonSerializer.Deserialize<Preferences>(json) ?? new Preferences();
+        return preferences with
+        {
+            Language = Enum.IsDefined(preferences.Language) ? preferences.Language : Language.Both,
+            Corner = Enum.IsDefined(preferences.Corner) ? preferences.Corner : Corner.BottomRight,
+            Mode = Enum.IsDefined(preferences.Mode) ? preferences.Mode : DetectionMode.Shortcut,
+            Size = Enum.IsDefined(preferences.Size) ? preferences.Size : NoticeSize.Standard,
+            Duration = preferences.Duration is 400 or 600 or 800 or 1200 or 2000 ? preferences.Duration : 1200
+        };
     }
 
     internal static void Save(Preferences preferences)

@@ -1,10 +1,12 @@
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -21,6 +23,7 @@ internal static class Program
         {
             CheckMatching();
             CheckPlacement();
+            CheckPreferences();
             if (args.Contains("--isolated"))
             {
                 CheckWindows(isolated: true);
@@ -37,6 +40,11 @@ internal static class Program
             if (render >= 0)
             {
                 CheckOverlay(args[render + 1]);
+            }
+            int renderPanel = Array.IndexOf(args, "--render-panel");
+            if (renderPanel >= 0)
+            {
+                CheckPanel(args[renderPanel + 1]);
             }
             return 0;
         }
@@ -79,8 +87,23 @@ internal static class Program
         Must(OverlayPosition.InWorkArea(leftDisplay, 1.5, Corner.TopLeft, 244, 58) == new OverlayPosition(-2539, -179, 366, 87), "150% top-left work area with negative coordinates");
         Must(OverlayPosition.InWorkArea(leftDisplay, 1.25, Corner.BottomLeft, 244, 58) == new OverlayPosition(-2542, 1069, 305, 73), "125% bottom-left work area");
         Must(OverlayPosition.InWorkArea(rightDisplay, 1, Corner.TopRight, 244, 58) == new OverlayPosition(1662, 14, 244, 58), "Top-right work area");
+        Must(OverlayPosition.InWorkArea(rightDisplay, 1, Corner.Center, 244, 58) == new OverlayPosition(838, 491, 244, 58), "Center of display work area");
+        Must(OverlayPosition.InWorkArea(leftDisplay, 1.5, Corner.UpperCenter, 244, 58) == new OverlayPosition(-1463, 96, 366, 87), "Upper center on a scaled offset display");
+        Must(OverlayPosition.InWorkArea(leftDisplay, 1.5, Corner.LowerCenter, 244, 58) == new OverlayPosition(-1463, 776, 366, 87), "Lower center on a scaled offset display");
         Must(new Preferences().Text("复制成功", "Copied to clipboard") == "复制成功 / Copied to clipboard", "Bilingual default");
-        Console.WriteLine("PASS: four corner positions, 100/125/150% DPI calculations, negative display coordinates and bilingual defaults.");
+        Console.WriteLine("PASS: seven positions, 100/125/150% DPI calculations, negative display coordinates and bilingual defaults.");
+    }
+
+    private static void CheckPreferences()
+    {
+        var old = PreferenceStore.Parse("""{"Language":2,"Corner":3,"Mode":1,"Duration":800,"Paused":true}""");
+        Must(old.Language == Language.English && old.Corner == Corner.TopLeft && old.Mode == DetectionMode.AllWrites &&
+            old.Duration == 800 && old.Paused && old.Size == NoticeSize.Standard, "v1.0 preferences and new icon default are preserved");
+        var updated = PreferenceStore.Parse("""{"Corner":5,"Duration":400,"Size":2}""");
+        Must(updated.Corner == Corner.UpperCenter && updated.Size == NoticeSize.Large && updated.Duration == 400, "New settings load from disk format");
+        var invalid = PreferenceStore.Parse("""{"Corner":8,"Duration":42,"Size":99,"Paused":true}""");
+        Must(invalid.Corner == Corner.BottomRight && invalid.Duration == 1200 && invalid.Size == NoticeSize.Standard && invalid.Paused, "Only invalid settings fall back");
+        Console.WriteLine("PASS: v1.0 settings, v1.1 sizes and timings, and per-field fallback.");
     }
 
     private static void CheckWindows(bool isolated)
@@ -234,22 +257,93 @@ internal static class Program
         Must(Native.GetMonitorInfo(Native.MonitorFromWindow(foreground, 2), ref monitor), "Resolve original window monitor");
         Must(actual.Top >= monitor.Work.Top && actual.Bottom <= monitor.Work.Bottom, "Overlay stays above the taskbar");
         var visual = (Grid)overlay.Content;
-        var bitmap = new RenderTargetBitmap((int)overlay.Width, (int)overlay.Height, 96, 96, PixelFormats.Pbgra32);
-        bitmap.Render(visual);
-        var png = new PngBitmapEncoder();
-        png.Frames.Add(BitmapFrame.Create(bitmap));
-        using (var image = File.Create(screenshotPath)) png.Save(image);
+        SaveImage(visual, screenshotPath);
+        var card = (Border)visual.Children[0];
+        var icon = (Border)((StackPanel)card.Child).Children[0];
+        Must(Math.Abs(icon.ActualWidth - 50) < 1, $"Default icon should measure about 50 DIPs, got {icon.ActualWidth}");
+        overlay.Present(new ClipboardNotice(NoticeKind.Started, foreground), defaultPreferences);
+        Pump(110);
+        AssertOverlayText(overlay, "复制回执已启动", "CopyCue is running");
+        overlay.Present(new ClipboardNotice(NoticeKind.Paused, foreground), defaultPreferences);
+        Pump(110);
+        AssertOverlayText(overlay, "复制回执已暂停", "CopyCue is paused");
+        overlay.Present(notice, defaultPreferences with { Corner = Corner.Center, Duration = 400, Size = NoticeSize.Large });
+        Pump(130);
+        Must(Math.Abs(icon.ActualWidth - 64) < 1 && overlay.IsVisible, "Large centered notice is visible during short timing");
+        Must(GetWindowRect(hwnd, out var centered) && Math.Abs((centered.Left + centered.Right) / 2 - (monitor.Work.Left + monitor.Work.Right) / 2) <= 2,
+            "Centered overlay is horizontally centered on its monitor");
+        Pump(335);
+        Must(!overlay.IsVisible, "0.4-second notice closes");
         overlay.Present(notice, defaultPreferences with { Language = Language.English });
         Pump(120);
         AssertOverlayText(overlay, "Copied to clipboard", null);
-        overlay.Present(notice, defaultPreferences with { Language = Language.Chinese, Duration = 800 });
+        overlay.Present(notice, defaultPreferences with { Language = Language.Chinese, Duration = 600, Size = NoticeSize.Compact });
         Pump(100);
         AssertOverlayText(overlay, "复制成功", null);
-        Pump(850);
+        Must(Math.Abs(icon.ActualWidth - 38) < 1, "Compact icon measures about 38 DIPs");
+        Pump(650);
         Must(!overlay.IsVisible, "Refreshed overlay times out without stacking");
         overlay.Close();
         application.Shutdown();
-        Console.WriteLine("PASS: interactive desktop WPF overlay, real work-area bounds, focus and window styles, three language settings, repeat refresh and hide timing.");
+        Console.WriteLine("PASS: startup feedback, three notification sizes, centered placement, 0.4/0.6-second hide, three languages and foreground focus.");
+    }
+
+    private static void CheckPanel(string screenshotPath)
+    {
+        var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        Preferences preferences = new();
+        bool startup = false;
+        int previews = 0;
+        TrayPanel? panel = null;
+        panel = new TrayPanel(next => { preferences = next; panel!.Refresh(preferences, startup); },
+            value => { startup = value; panel!.Refresh(preferences, startup); }, () => previews++, () => { });
+        panel.Refresh(preferences, startup);
+        panel.OpenAtCursor();
+        Pump(140);
+        Must(panel.IsVisible && panel.ActualWidth > 300 && panel.ActualHeight > 350, "Tray panel opens and lays out its options");
+        SaveImage(panel, screenshotPath);
+
+        RadioButton[] Choices(string name) => ((Panel)panel.FindName(name)).Children.OfType<RadioButton>().ToArray();
+        static void Click(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        Must(Choices("Positions").Length == 7 && Choices("Sizes").Length == 3 && Choices("Durations").Length == 5, "All new options are rendered");
+        Click(Choices("Positions")[3]);
+        Click(Choices("Sizes")[2]);
+        Click(Choices("Durations")[0]);
+        Click(Choices("Languages")[1]);
+        Click((Button)panel.FindName("Preview"));
+        Click((Button)panel.FindName("Pause"));
+        Click((CheckBox)panel.FindName("StartAtSignIn"));
+        Must(preferences.Corner == Corner.Center && preferences.Size == NoticeSize.Large && preferences.Duration == 400 &&
+            preferences.Language == Language.Chinese && preferences.Paused && previews == 1 && startup, "Panel wires selections, preview, pause and startup");
+        Must(((TextBlock)panel.FindName("PositionLabel")).Text == "提示位置" && Choices("Sizes")[2].IsChecked == true,
+            "Panel refresh translates labels and retains the new selection");
+        Click((Button)panel.FindName("ClosePanel"));
+        Must(!panel.IsVisible, "Panel’s close button hides the panel");
+        panel.Close();
+        using (var tray = new CopyTray(application))
+        {
+            const BindingFlags members = BindingFlags.NonPublic | BindingFlags.Instance;
+            object shellMenu = typeof(CopyTray).GetField("_menu", members)!.GetValue(tray)!;
+            var hostedPanel = (TrayPanel)typeof(CopyTray).GetField("_panel", members)!.GetValue(tray)!;
+            Native.GetCursorPos(out var cursor);
+            shellMenu.GetType().GetMethod("Show", [typeof(System.Drawing.Point)])!
+                .Invoke(shellMenu, [new System.Drawing.Point(cursor.X, cursor.Y)]);
+            Pump(150);
+            Must(hostedPanel.IsVisible, "The shell menu's Opening event opens the redesigned panel");
+            hostedPanel.Close();
+        }
+        application.Shutdown();
+        Console.WriteLine("PASS: tray panel layout, selection updates, labels, preview, pause, start-at-sign-in and close.");
+    }
+
+    private static void SaveImage(FrameworkElement visual, string path)
+    {
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(visual.ActualWidth), (int)Math.Ceiling(visual.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bitmap.Render(visual);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bitmap));
+        using var image = File.Create(path);
+        png.Save(image);
     }
 
     private static void AssertOverlayText(Overlay overlay, string expectedTitle, string? expectedSubtitle)
